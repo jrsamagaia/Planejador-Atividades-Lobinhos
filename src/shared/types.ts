@@ -9,6 +9,8 @@ export interface Usuario {
   papel: Papel;
   secao_id: number;
   ativo: boolean;
+  /** Diretoria de Métodos (vinda do Ciclo de Programa): só leitura. */
+  somente_leitura: boolean;
   ultimo_acesso: string | null;
 }
 
@@ -65,6 +67,54 @@ export interface Sessao {
   tipos: TipoAtividade[];
   geminiConfigurado: boolean;
   logoutUrl: string | null;
+  /** Endereço do Ciclo de Programa (login único e atividades ligadas). */
+  cicloUrl: string | null;
+}
+
+/** Contexto devolvido pelo Ciclo de Programa para uma atividade ou data de reunião. */
+export interface ContextoCiclo {
+  alcateia: string;
+  horarios: { tarde: string; manha: string };
+  ciclo: { id: number; nome: string; fase: string; inicio: string; fim: string } | null;
+  objetivosCiclo: string[];
+  data: string;
+  turno: 'tarde' | 'manha' | 'dia';
+  horario: string;
+  atividade: {
+    id: number;
+    titulo: string;
+    tipo: string | null;
+    local: string | null;
+    categoria: string | null;
+    origem: string | null;
+    duracao: string | null;
+    fora_da_sede: boolean;
+    fora_do_municipio: boolean;
+    pernoite: boolean;
+    objetivos: string[];
+    plano_id: number | null;
+    status: string;
+  } | null;
+  reuniaoGrupo: { titulo: string; horario: string | null; turno: string | null; alcateiaResponsavel: boolean } | null;
+  semReuniao: string | null;
+  equipe: string[];
+}
+
+/** O que o plano guarda sobre o Ciclo de Programa (vai para o Gemini; nunca dados de crianças). */
+export interface VinculoCiclo {
+  atividadeId: number | null;
+  data: string;
+  turno: 'tarde' | 'manha' | 'dia';
+  cicloNome: string;
+  objetivosCiclo: string[];
+  objetivosAtividade: string[];
+  origem: string | null;
+  tipo: string | null;
+  categoria: string | null;
+  foraDaSede: boolean;
+  pernoite: boolean;
+  reuniaoGrupo: string | null;
+  alcateiaResponsavel: boolean;
 }
 
 export interface CategoriaBiblioteca {
@@ -121,6 +171,8 @@ export interface ParametrosPlano {
   observacoes: string;
   /** Texto extraído no navegador de um documento do Word ou .txt anexado. */
   documento: { nome: string; texto: string } | null;
+  /** Ligação com a atividade do Ciclo de Programa (quando o plano nasce de lá). */
+  ciclo?: VinculoCiclo | null;
 }
 
 export interface Atividade {
@@ -156,6 +208,8 @@ export interface PlanoResumo {
   autor_nome: string;
   autor_id: number;
   atualizado_em: string;
+  /** Atividade do Ciclo de Programa ligada a este plano. */
+  ciclo_atividade_id: number | null;
 }
 
 export interface Plano extends PlanoResumo {

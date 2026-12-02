@@ -38,6 +38,53 @@ const ATIVIDADE_VAZIA: Atividade = {
   planoB: '',
 };
 
+interface SituacaoCiclo {
+  ligado: boolean;
+  disponivel?: boolean;
+  atividadeId?: number;
+  excluida?: boolean;
+  status?: string;
+  horario?: string;
+  horarioMudou?: boolean;
+  outroPlano?: boolean;
+}
+
+/** Ligação com a atividade do Ciclo de Programa: link, avisos de mudança e religação. */
+function AvisoCiclo({ plano, ciclo, podeEditar, aoLigar }: { plano: Plano; ciclo: SituacaoCiclo | null; podeEditar: boolean; aoLigar: () => void }) {
+  const { sessao } = useSessao();
+  if (!sessao.cicloUrl) return null;
+  if (!plano.ciclo_atividade_id) {
+    if (!plano.parametros.ciclo || !podeEditar) return null;
+    return (
+      <div className="nao-imprimir mb-5 rounded-2xl border-2 border-ouro bg-amber-50 p-4 text-sm">
+        <p className="font-semibold">Este plano veio do Ciclo de Programa, mas a ligação não foi concluída.</p>
+        <button className="btn-secundario mt-3" onClick={aoLigar}>Ligar ao Ciclo agora</button>
+      </div>
+    );
+  }
+  const link = `${sessao.cicloUrl}/#/reuniao/${plano.ciclo_atividade_id}`;
+  const base = `/novo?atividade=${plano.ciclo_atividade_id}&base=${plano.id}`;
+  return (
+    <div className="nao-imprimir mb-5 rounded-2xl border border-slate-200 bg-white p-4 text-sm">
+      <p>
+        <strong>Ligado ao Ciclo de Programa.</strong> Data, horário e nome vêm da atividade no ciclo
+        {ciclo?.horario ? ` (${ciclo.horario})` : ''}.{' '}
+        <a className="font-semibold text-marca underline" href={link}>Ver no Ciclo</a>
+      </p>
+      {ciclo?.excluida && <p className="mt-2 font-semibold text-red-700">A atividade foi excluída no Ciclo de Programa. Este plano ficou sem atividade no calendário.</p>}
+      {ciclo?.outroPlano && !ciclo.excluida && <p className="mt-2 text-amber-800">No Ciclo, esta atividade está ligada a outro plano (mais recente).</p>}
+      {ciclo?.horarioMudou && (
+        <div className="mt-2 rounded-xl bg-amber-50 p-3 text-amber-900">
+          <p className="font-semibold">A data ou o turno mudou no Ciclo depois que este roteiro foi gerado.</p>
+          <p>Os horários minuto a minuto podem não bater. Gere de novo com os mesmos ajustes para usar o horário atual.</p>
+          {podeEditar && <Link para={base} className="btn-secundario mt-2">Gerar de novo com o horário atual</Link>}
+        </div>
+      )}
+      {ciclo && ciclo.disponivel === false && <p className="mt-2 text-slate-500">Não foi possível consultar o Ciclo agora.</p>}
+    </div>
+  );
+}
+
 export function PlanoDetalhe({ id }: { id: number }) {
   const { sessao, avisar } = useSessao();
   const [plano, setPlano] = useState<Plano | null>(null);
@@ -47,9 +94,24 @@ export function PlanoDetalhe({ id }: { id: number }) {
   const [exportando, setExportando] = useState<'' | 'pdf' | 'docx'>('');
   const [menu, setMenu] = useState(false);
 
+  const [ciclo, setCiclo] = useState<SituacaoCiclo | null>(null);
   useEffect(() => {
-    api.get<Plano>(`/planos/${id}`).then(setPlano, (e) => (e.status === 404 ? setNaoEncontrado(true) : avisar(e.message, 'erro')));
+    // Primeiro sincroniza com o Ciclo (título e data podem ter mudado lá) e depois carrega o plano.
+    api.get<SituacaoCiclo>(`/planos/${id}/ciclo`).then(setCiclo, () => setCiclo(null)).finally(() =>
+      api.get<Plano>(`/planos/${id}`).then(setPlano, (e) => (e.status === 404 ? setNaoEncontrado(true) : avisar(e.message, 'erro'))),
+    );
   }, [id, avisar]);
+
+  async function ligarAoCiclo() {
+    try {
+      await api.post(`/planos/${id}/vincular`);
+      setCiclo(await api.get<SituacaoCiclo>(`/planos/${id}/ciclo`));
+      setPlano(await api.get<Plano>(`/planos/${id}`));
+      avisar('Plano ligado ao Ciclo de Programa.');
+    } catch (e) {
+      avisar((e as Error).message, 'erro');
+    }
+  }
 
   // Avisa antes de sair com alterações não salvas
   useEffect(() => {
@@ -70,7 +132,7 @@ export function PlanoDetalhe({ id }: { id: number }) {
   if (!plano) return <Carregando />;
 
   const u = sessao.usuario;
-  const podeEditar = u.papel !== 'assistente' || plano.autor_id === u.id;
+  const podeEditar = !u.somente_leitura && (u.papel !== 'assistente' || plano.autor_id === u.id);
   const conteudo = edicao?.conteudo ?? plano.conteudo;
   const p = plano.parametros;
   const tipo = sessao.tipos.find((t) => t.id === plano.tipo_id);
@@ -165,7 +227,7 @@ export function PlanoDetalhe({ id }: { id: number }) {
             {p.caminho !== 'Todos' && <Selo>{p.caminho.replace(/\s*\(.*\)/, '')}</Selo>}
             {p.eixo !== 'Todos' && <Selo>{p.eixo}{p.bloco !== 'Todos' ? ` · ${p.bloco}` : ''}</Selo>}
           </div>
-          {edicao ? (
+          {edicao && !plano.ciclo_atividade_id ? (
             <input className="campo mt-3 text-xl font-bold" value={edicao.titulo} onChange={(e) => setEdicao({ ...edicao, titulo: e.target.value })} aria-label="Nome do plano" />
           ) : (
             <h1 className="mt-3 text-2xl font-bold tracking-tight text-slate-900 md:text-3xl">{plano.titulo}</h1>
@@ -209,7 +271,7 @@ export function PlanoDetalhe({ id }: { id: number }) {
                   </button>
                   {menu && (
                     <div className="absolute left-0 z-20 mt-1 w-60 rounded-xl border border-slate-200 bg-white p-1 shadow-xl sm:left-auto sm:right-0">
-                      <Link para={`/novo?base=${plano.id}`} className="flex items-center gap-2 rounded-lg px-3 py-2 text-sm hover:bg-slate-50">
+                      <Link para={plano.ciclo_atividade_id ? `/novo?atividade=${plano.ciclo_atividade_id}&base=${plano.id}` : `/novo?base=${plano.id}`} className="flex items-center gap-2 rounded-lg px-3 py-2 text-sm hover:bg-slate-50">
                         <RefreshCw className="size-4" /> Gerar de novo com ajustes
                       </Link>
                       <button className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-sm hover:bg-slate-50" onClick={duplicar}>
@@ -228,6 +290,8 @@ export function PlanoDetalhe({ id }: { id: number }) {
           </div>
         </div>
       </header>
+
+      <AvisoCiclo plano={plano} ciclo={ciclo} podeEditar={podeEditar} aoLigar={ligarAoCiclo} />
 
       <Cronograma
         atividades={conteudo.atividades}

@@ -2,6 +2,7 @@
 // O deploy pelo Cloudflare Workers Builds não roda `wrangler d1 migrations apply`, então o próprio
 // Worker aplica o SQL (idempotente) no primeiro acesso de cada instância.
 import schemaSql from '../../migrations/0001_init.sql';
+import loginCicloSql from '../../migrations/0002_login_ciclo.sql';
 import { VELHOS_LOBOS_PADRAO } from '../shared/progressao';
 import type { Configuracoes } from '../shared/types';
 import type { Env } from './env';
@@ -26,8 +27,16 @@ function comandos(sql: string): string[] {
     .filter(Boolean);
 }
 
+async function colunas(env: Env, tabela: string): Promise<string[]> {
+  const { results } = await env.DB.prepare(`PRAGMA table_info(${tabela})`).all<{ name: string }>();
+  return results.map((r) => r.name);
+}
+
 async function aplicar(env: Env) {
   await env.DB.batch(comandos(schemaSql).map((s) => env.DB.prepare(s)));
+  await env.DB.batch(comandos(loginCicloSql).map((s) => env.DB.prepare(s)));
+  if (!(await colunas(env, 'planos')).includes('ciclo_atividade_id')) await env.DB.prepare('ALTER TABLE planos ADD COLUMN ciclo_atividade_id INTEGER').run();
+  if (!(await colunas(env, 'usuarios')).includes('somente_leitura')) await env.DB.prepare('ALTER TABLE usuarios ADD COLUMN somente_leitura INTEGER NOT NULL DEFAULT 0').run();
   const existe = await env.DB.prepare('SELECT id FROM grupos LIMIT 1').first();
   if (!existe) await semear(env);
 }

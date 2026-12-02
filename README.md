@@ -17,7 +17,7 @@ Roda 100% na **Cloudflare**, sem WordPress, sem Firebase e sem servidor para man
 | **React + Tailwind** | Interface (compilada para `dist/client`) |
 | **D1** (`planejador-db`) | Pessoas, planos, tipos de atividade, configurações e índice da biblioteca |
 | **R2** (`planejador-biblioteca`) | Arquivos da biblioteca, **privados** |
-| **Cloudflare Access** | Login por código enviado ao e-mail (sem senha) |
+| **Ciclo de Programa** (service binding) | Login único e ligação das atividades com o calendário do semestre |
 | **Gemini** (Google AI Studio) | Geração dos planos, lendo os PDFs da biblioteca |
 
 ## O que o sistema faz
@@ -34,6 +34,26 @@ Roda 100% na **Cloudflare**, sem WordPress, sem Firebase e sem servidor para man
 - **Termos de ajuste:** trocas automáticas no texto gerado (ex.: "Roca de Conselho" em vez de "Rocha do Conselho").
 - **Papéis:** *Administrador* gerencia tudo; *Chefe* cria e edita qualquer plano; *Assistente* cria e edita os próprios.
 - Pronto para outros grupos/seções no futuro (o banco já separa grupo → seção → pessoas).
+
+## Integração com o Ciclo de Programa
+
+- **Login único:** quem entra no Ciclo de Programa (`ciclo-de-programa.geleoesdeblumenau.com.br`) entra aqui sem novo login.
+  - O Ciclo confirma a pessoa e devolve um código de uso único.
+  - O Planejador troca o código pela service binding `CICLO` (entrypoint `CicloInterno`) e cria a própria sessão.
+  - Código em `src/worker/sessao.ts` e `src/worker/rotas/sso.ts`.
+- **Pessoas:** são cadastradas só no Ciclo.
+  - admin → Administrador;
+  - escotista → Chefe;
+  - Diretoria de Métodos → só leitura.
+
+  A equipe de Velhos Lobos vem do Ciclo.
+- **Atividades:**
+  - "Planejar atividade" no Ciclo abre `/novo?data=…` ou `/novo?atividade=…` já preenchido. O Gemini recebe os objetivos do ciclo, a escolha das crianças e a programação do grupo, sem dados de crianças.
+  - Ao gerar, o plano é ligado à atividade do Ciclo; se ela ainda não existe, é criada.
+  - O Ciclo é dono de data, horário e título; o Planejador, do roteiro.
+- **Sem `CICLO_URL`** (por exemplo, nos testes antigos), o Planejador volta ao modo anterior, com Cloudflare Access.
+
+Teste ponta a ponta dos dois sistemas juntos: `tests/integracao-ciclo.mjs`. As instruções estão no topo do arquivo.
 
 ## Estrutura
 
@@ -89,7 +109,10 @@ O banco D1 `planejador-db` e o bucket R2 `planejador-biblioteca` **já foram cri
 **Workers & Pages › planejador › Settings › Domains & Routes › Add › Custom domain** → `planejador.geleoesdeblumenau.com.br`.
 A Cloudflare cria o DNS e o certificado sozinha (alguns minutos).
 
-### 5. Login por código no e-mail (Cloudflare Access)
+### 5. Login (antigo: Cloudflare Access)
+
+> **Com a integração com o Ciclo de Programa, este passo não é mais usado.** Exclua a aplicação do Access em Zero Trust › Access › Applications. O login passa a ser o do Ciclo.
+
 Enquanto este passo não for feito, o planejador responde "Login não configurado" — ele **não abre sem login**.
 
 1. No menu, abra **Zero Trust**. Na primeira vez, escolha um nome de equipe (ex.: `geleoes`) e o plano **Free** (até 50 pessoas).

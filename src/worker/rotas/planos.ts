@@ -1,18 +1,122 @@
 import { Hono } from 'hono';
 import { CAMINHOS, EIXOS_E_BLOCOS, PERIODOS_PADRAO } from '../../shared/progressao';
-import type { ConteudoPlano, EventoGeracao, ParametrosPlano, Periodo, TipoAtividade } from '../../shared/types';
+import type { ConteudoPlano, EventoGeracao, ParametrosPlano, Periodo, TipoAtividade, Usuario, VinculoCiclo } from '../../shared/types';
 import { buscarPlano, carregarConfig, carregarTipos, listarPlanos, podeEditarPlano } from '../dados';
 import type { AppEnv, Env } from '../env';
 import { enviarArquivo, ErroGemini, gerarJson, type ArquivoGemini } from '../gemini';
 import { aplicarTermos, ESQUEMA_RESPOSTA, INSTRUCOES_SISTEMA, montarPrompt, normalizarHorarios } from '../prompt';
+import { loginPeloCiclo } from '../sessao';
 import { data, erro, hora, idDaRota, texto } from '../util';
 
 export const rotasPlanos = new Hono<AppEnv>();
 
+// ---------- Ciclo de Programa ----------
+// O Ciclo é dono de data, horário e título da atividade; o Planejador é dono do roteiro.
+
+export const rotasCiclo = new Hono<AppEnv>();
+
+/** Contexto da atividade (ou da data de reunião) no Ciclo, para preencher o formulário. */
+rotasCiclo.get('/contexto', async (c) => {
+  if (!loginPeloCiclo(c.env)) erro('O Planejador ainda não está ligado ao Ciclo de Programa.', 404);
+  const atividadeId = Number(c.req.query('atividade')) || undefined;
+  const dataQ = c.req.query('data');
+  if (!atividadeId && !(dataQ && /^\d{4}-\d{2}-\d{2}$/.test(dataQ))) erro('Informe a atividade ou a data.');
+  try {
+    return c.json(await c.env.CICLO!.contexto(c.get('usuario').email, atividadeId ? { atividadeId } : { data: dataQ }));
+  } catch (e) {
+    return erro((e as Error).message || 'Não foi possível consultar o Ciclo de Programa.', 404);
+  }
+});
+
+const somar = (iso: string, dias: number) => {
+  const d = new Date(`${iso}T12:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + dias);
+  return d.toISOString().slice(0, 10);
+};
+const diasEntre = (a: string, b: string) => Math.round((Date.parse(b) - Date.parse(a)) / 86400000);
+
+type LinhaVinculo = { id: number; ciclo_atividade_id: number; titulo: string; data_inicio: string; data_fim: string };
+/** Traz do Ciclo o título e a data atuais das atividades ligadas e atualiza os planos que mudaram. */
+async function sincronizarComCiclo(env: Env, u: Usuario, linhas: LinhaVinculo[]) {
+  const situacao = new Map<number, Awaited<ReturnType<NonNullable<Env['CICLO']>['situacao']>>[number]>();
+  if (!loginPeloCiclo(env) || !linhas.length) return situacao;
+  try {
+    for (const s of await env.CICLO!.situacao(u.email, [...new Set(linhas.map((l) => l.ciclo_atividade_id))])) situacao.set(s.id, s);
+  } catch (e) {
+    console.error('Falha ao consultar o Ciclo de Programa', e);
+    return situacao;
+  }
+  const cmds = [];
+  for (const l of linhas) {
+    const s = situacao.get(l.ciclo_atividade_id);
+    if (!s || s.excluida) continue;
+    if (s.titulo !== l.titulo || s.data !== l.data_inicio) {
+      const fim = somar(l.data_fim, diasEntre(l.data_inicio, s.data));
+      cmds.push(env.DB.prepare("UPDATE planos SET titulo = ?, data_inicio = ?, data_fim = ?, atualizado_em = datetime('now') WHERE id = ?").bind(s.titulo, s.data, fim, l.id));
+    }
+  }
+  if (cmds.length) await env.DB.batch(cmds);
+  return situacao;
+}
+
+async function vincularAoCiclo(env: Env, u: Usuario, planoId: number, p: ParametrosPlano): Promise<number | null> {
+  if (!loginPeloCiclo(env) || !p.ciclo) return null;
+  const v = p.ciclo;
+  const r = await env.CICLO!.vincular(u.email, {
+    planoId,
+    atividadeId: v.atividadeId,
+    nova: v.atividadeId ? undefined : { data: p.dataInicio, turno: v.turno, titulo: p.titulo, categoria: v.categoria, fora_da_sede: v.foraDaSede, pernoite: v.pernoite },
+  });
+  await env.DB.prepare('UPDATE planos SET ciclo_atividade_id = ? WHERE id = ?').bind(r.atividadeId, planoId).run();
+  return r.atividadeId;
+}
+
 const MAX_ANEXOS_BIBLIOTECA = 5;
 const TIPOS_ANEXO = ['application/pdf', 'text/plain', 'image/png', 'image/jpeg', 'image/webp'];
 
-rotasPlanos.get('/', async (c) => c.json(await listarPlanos(c.env, c.get('usuario').secao_id)));
+rotasPlanos.get('/', async (c) => {
+  const u = c.get('usuario');
+  const { results } = await c.env.DB.prepare('SELECT id, ciclo_atividade_id, titulo, data_inicio, data_fim FROM planos WHERE secao_id = ? AND ciclo_atividade_id IS NOT NULL')
+    .bind(u.secao_id)
+    .all<LinhaVinculo>();
+  await sincronizarComCiclo(c.env, u, results);
+  return c.json(await listarPlanos(c.env, u.secao_id));
+});
+
+/** Situação da atividade ligada no Ciclo (e sincroniza título e data). */
+rotasPlanos.get('/:id/ciclo', async (c) => {
+  const u = c.get('usuario');
+  const plano = await buscarPlano(c.env, u.secao_id, idDaRota(c));
+  if (!plano) erro('Plano não encontrado.', 404);
+  if (!plano.ciclo_atividade_id) return c.json({ ligado: false, cicloUrl: c.env.CICLO_URL || null });
+  const s = (await sincronizarComCiclo(c.env, u, [{ id: plano.id, ciclo_atividade_id: plano.ciclo_atividade_id, titulo: plano.titulo, data_inicio: plano.data_inicio, data_fim: plano.data_fim }])).get(plano.ciclo_atividade_id);
+  if (!s) return c.json({ ligado: true, disponivel: false, atividadeId: plano.ciclo_atividade_id });
+  const turnoPlano = plano.parametros.ciclo?.turno;
+  return c.json({
+    ligado: true,
+    disponivel: true,
+    atividadeId: s.id,
+    excluida: s.excluida,
+    status: s.status,
+    horario: s.horario,
+    // O roteiro foi gerado para outro dia ou outro turno: os horários minuto a minuto precisam ser refeitos.
+    horarioMudou: !s.excluida && ((turnoPlano && turnoPlano !== s.turno) || (plano.parametros.dataInicio !== s.data)),
+    outroPlano: s.plano_id !== plano.id,
+  });
+});
+
+/** Liga de novo ao Ciclo (quando a ligação falhou na geração). */
+rotasPlanos.post('/:id/vincular', async (c) => {
+  const u = c.get('usuario');
+  const plano = await buscarPlano(c.env, u.secao_id, idDaRota(c));
+  if (!plano) erro('Plano não encontrado.', 404);
+  if (!plano.parametros.ciclo) erro('Este plano não veio do Ciclo de Programa.');
+  try {
+    return c.json({ atividadeId: await vincularAoCiclo(c.env, u, plano.id, plano.parametros) });
+  } catch (e) {
+    return erro((e as Error).message || 'Não foi possível ligar ao Ciclo de Programa.', 409);
+  }
+});
 
 rotasPlanos.get('/:id', async (c) => {
   const plano = await buscarPlano(c.env, c.get('usuario').secao_id, idDaRota(c));
@@ -25,7 +129,8 @@ rotasPlanos.put('/:id', async (c) => {
   if (!plano) erro('Plano não encontrado.', 404);
   if (!podeEditarPlano(u, plano)) erro('Assistentes só podem editar os próprios planos.', 403);
   const body = await c.req.json<{ titulo?: string; conteudo?: ConteudoPlano }>();
-  const titulo = texto(body.titulo, 200) || plano.titulo;
+  // Plano ligado ao Ciclo: o título é o da atividade no Ciclo (edite lá).
+  const titulo = plano.ciclo_atividade_id ? plano.titulo : texto(body.titulo, 200) || plano.titulo;
   const conteudo = body.conteudo ? validarConteudo(body.conteudo) : plano.conteudo;
   await c.env.DB.prepare("UPDATE planos SET titulo = ?, conteudo = ?, atualizado_em = datetime('now') WHERE id = ?")
     .bind(titulo, JSON.stringify(conteudo), plano.id)
@@ -39,6 +144,13 @@ rotasPlanos.delete('/:id', async (c) => {
   if (!plano) erro('Plano não encontrado.', 404);
   if (!podeEditarPlano(u, plano)) erro('Assistentes só podem excluir os próprios planos.', 403);
   await c.env.DB.prepare('DELETE FROM planos WHERE id = ?').bind(plano.id).run();
+  if (plano.ciclo_atividade_id && loginPeloCiclo(c.env)) {
+    try {
+      await c.env.CICLO!.desvincular(u.email, plano.ciclo_atividade_id, plano.id);
+    } catch (e) {
+      console.error('Falha ao desligar o plano no Ciclo de Programa', e);
+    }
+  }
   return c.json({ ok: true });
 });
 
@@ -49,7 +161,7 @@ rotasPlanos.post('/:id/duplicar', async (c) => {
   const novo = await c.env.DB.prepare(
     'INSERT INTO planos (secao_id, autor_id, tipo_id, titulo, data_inicio, data_fim, parametros, conteudo) VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING id',
   )
-    .bind(u.secao_id, u.id, plano.tipo_id, `${plano.titulo} (cópia)`, plano.data_inicio, plano.data_fim, JSON.stringify(plano.parametros), JSON.stringify(plano.conteudo))
+    .bind(u.secao_id, u.id, plano.tipo_id, `${plano.titulo} (cópia)`, plano.data_inicio, plano.data_fim, JSON.stringify({ ...plano.parametros, ciclo: null }), JSON.stringify(plano.conteudo))
     .first<{ id: number }>();
   return c.json(await buscarPlano(c.env, u.secao_id, novo!.id));
 });
@@ -136,6 +248,15 @@ rotasPlanos.post('/gerar', async (c) => {
       )
         .bind(u.secao_id, u.id, tipo.id, parametros.titulo, parametros.dataInicio, parametros.dataFim, JSON.stringify(parametros), JSON.stringify(conteudo))
         .first<{ id: number }>();
+      if (parametros.ciclo) {
+        await enviar({ tipo: 'etapa', mensagem: 'Ligando o plano ao Ciclo de Programa…' });
+        try {
+          await vincularAoCiclo(c.env, u, novo!.id, parametros);
+        } catch (e) {
+          // O plano fica salvo; a tela do plano oferece "Ligar ao Ciclo" de novo.
+          console.error('[vincular]', e);
+        }
+      }
       const plano = await buscarPlano(c.env, u.secao_id, novo!.id);
       await enviar({ tipo: 'concluido', plano: plano! });
     } catch (e) {
@@ -233,6 +354,31 @@ function validarParametros(raw: Record<string, unknown>, tipos: TipoAtividade[])
     atividadeEspecial,
     observacoes: texto(raw.observacoes, 2000),
     documento: doc && texto(doc.texto, 60000) ? { nome: texto(doc.nome, 200) || 'documento', texto: texto(doc.texto, 60000) } : null,
+    ciclo: validarVinculo(raw.ciclo),
+  };
+}
+
+/** Dados do Ciclo que acompanham o plano (texto curto; nenhum dado de criança). */
+function validarVinculo(raw: unknown): VinculoCiclo | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const r = raw as Record<string, unknown>;
+  const lista = (v: unknown) => (Array.isArray(v) ? v : []).map((x) => texto(x, 300)).filter(Boolean).slice(0, 8);
+  const turno = ['tarde', 'manha', 'dia'].includes(String(r.turno)) ? (String(r.turno) as VinculoCiclo['turno']) : 'tarde';
+  const id = Number(r.atividadeId);
+  return {
+    atividadeId: Number.isInteger(id) && id > 0 ? id : null,
+    data: /^\d{4}-\d{2}-\d{2}$/.test(String(r.data)) ? String(r.data) : '',
+    turno,
+    cicloNome: texto(r.cicloNome, 60),
+    objetivosCiclo: lista(r.objetivosCiclo),
+    objetivosAtividade: lista(r.objetivosAtividade),
+    origem: texto(r.origem, 20) || null,
+    tipo: texto(r.tipo, 20) || null,
+    categoria: texto(r.categoria, 20) || null,
+    foraDaSede: Boolean(r.foraDaSede),
+    pernoite: Boolean(r.pernoite),
+    reuniaoGrupo: texto(r.reuniaoGrupo, 300) || null,
+    alcateiaResponsavel: Boolean(r.alcateiaResponsavel),
   };
 }
 

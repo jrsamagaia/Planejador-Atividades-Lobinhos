@@ -31,6 +31,11 @@ async function requisitar<T>(metodo: string, caminho: string, corpo?: unknown): 
     throw new ErroApi(`O servidor respondeu de forma inesperada (${res.status}).`, res.status);
   }
   const dados = await res.json();
+  // Login único: sem sessão, a pessoa passa pelo Ciclo de Programa e volta para a mesma tela.
+  if (res.status === 401 && dados.codigo === 'sem_login' && dados.entrar) {
+    location.href = `${dados.entrar}?volta=${encodeURIComponent(location.pathname + location.search)}`;
+    return new Promise<T>(() => {});
+  }
   if (!res.ok) throw new ErroApi(dados.erro || 'Erro inesperado.', res.status, dados.codigo, dados.email);
   return dados as T;
 }

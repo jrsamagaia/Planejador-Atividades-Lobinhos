@@ -79,9 +79,20 @@ function Usuarios() {
   }
 
   if (!lista) return <Carregando />;
+  // Login único: as pessoas são cadastradas no Ciclo de Programa; aqui só a consulta.
+  const peloCiclo = Boolean(sessao.cicloUrl);
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+      {peloCiclo && (
+        <div className="rounded-2xl border-2 border-ouro bg-amber-50 p-4 text-sm">
+          <p>
+            <strong>As pessoas são cadastradas no Ciclo de Programa</strong> (Alcateia › Equipe). Quem tem acesso lá entra aqui com o mesmo login:
+            administrador vira <em>Administrador</em>, escotista vira <em>Chefe</em> e a Diretoria de Métodos vê os planos sem editar.
+          </p>
+          <a className="btn-secundario mt-3" href={`${sessao.cicloUrl}/#/alcateia`}>Abrir a equipe no Ciclo</a>
+        </div>
+      )}
+      <div className={`flex flex-wrap items-center justify-between gap-3 ${peloCiclo ? 'hidden' : ''}`}>
         <p className="max-w-xl text-sm text-slate-500">
           Cadastre o e-mail de cada pessoa. Ela entra no planejador digitando esse e-mail e recebendo um código, sem senha.
         </p>
@@ -99,6 +110,7 @@ function Usuarios() {
               <div className="flex flex-wrap items-center gap-2">
                 <span className="font-semibold">{u.nome || u.email}</span>
                 <Selo cor={u.papel === 'admin' ? 'marca' : 'slate'}>{PAPEIS.find((p) => p.id === u.papel)?.rotulo}</Selo>
+                {u.somente_leitura && <Selo>Diretoria (leitura)</Selo>}
                 {!u.ativo && <Selo cor="vermelho">sem acesso</Selo>}
                 {u.id === sessao.usuario.id && <Selo cor="ouro">você</Selo>}
               </div>
@@ -107,7 +119,7 @@ function Usuarios() {
                 {u.ultimo_acesso ? `último acesso ${new Date(`${u.ultimo_acesso}Z`).toLocaleDateString('pt-BR')}` : 'ainda não entrou'}
               </div>
             </div>
-            <div className="flex items-center">
+            <div className={`flex items-center ${peloCiclo ? 'hidden' : ''}`}>
               <button className="btn-fantasma p-2" onClick={() => setModal(u)} aria-label="Editar">
                 <Pencil className="size-4" />
               </button>

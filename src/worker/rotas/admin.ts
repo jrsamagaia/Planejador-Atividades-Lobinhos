@@ -3,12 +3,23 @@ import { Hono } from 'hono';
 import type { Configuracoes, Papel } from '../../shared/types';
 import { carregarTipos, usuarioDe } from '../dados';
 import type { AppEnv } from '../env';
+import { loginPeloCiclo } from '../sessao';
 import { erro, exigirAdmin, hora, idDaRota, texto } from '../util';
 
 export const rotasAdmin = new Hono<AppEnv>();
 
 rotasAdmin.use('*', async (c, next) => {
   exigirAdmin(c);
+  await next();
+});
+
+// Com o login único, as pessoas são cadastradas só no Ciclo de Programa.
+rotasAdmin.use('/usuarios/*', async (c, next) => {
+  if (c.req.method !== 'GET' && loginPeloCiclo(c.env)) erro('As pessoas são cadastradas no Ciclo de Programa (Alcateia › Equipe).', 409);
+  await next();
+});
+rotasAdmin.use('/usuarios', async (c, next) => {
+  if (c.req.method !== 'GET' && loginPeloCiclo(c.env)) erro('As pessoas são cadastradas no Ciclo de Programa (Alcateia › Equipe).', 409);
   await next();
 });
 

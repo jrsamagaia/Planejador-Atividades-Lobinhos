@@ -1,7 +1,7 @@
 import { AlertTriangle, BookOpen, CheckCircle2, ChevronDown, Clock, FileText, Loader2, Paperclip, Search, Sparkles, Star, Trash2, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { CAMINHOS, EIXOS_E_BLOCOS, PERIODOS_PADRAO, minutosEntre } from '../../shared/progressao';
-import type { EventoGeracao, ItemBiblioteca, ParametrosPlano, Periodo, Plano, TipoAtividade } from '../../shared/types';
+import type { ContextoCiclo, EventoGeracao, ItemBiblioteca, ParametrosPlano, Periodo, Plano, TipoAtividade } from '../../shared/types';
 import { api, postStream } from '../api';
 import { Cabecalho, Secao } from '../components/ui';
 import { formatarData, navegar, proximoSabado, somarDias, useCaminho, useSessao } from '../lib/contexto';
@@ -45,10 +45,102 @@ function parametrosIniciais(tipo: TipoAtividade, velhosLobos: string[]): Paramet
 function lerRascunho(): ParametrosPlano | null {
   try {
     const r = localStorage.getItem(RASCUNHO);
-    return r ? (JSON.parse(r) as ParametrosPlano) : null;
+    return r ? ({ ...(JSON.parse(r) as ParametrosPlano), ciclo: null } as ParametrosPlano) : null;
   } catch {
     return null;
   }
+}
+
+// ---------- Ligação com o Ciclo de Programa ----------
+function tipoParaCiclo(tipos: TipoAtividade[], ctx: ContextoCiclo): TipoAtividade {
+  const a = ctx.atividade;
+  const porNome = (n: string) => tipos.find((t) => t.nome.toLowerCase() === n);
+  if (a?.pernoite) return (/acanton/i.test(a.titulo) ? porNome('acantonamento') : porNome('acampamento')) ?? tipos[0];
+  if (ctx.turno === 'dia') return porNome('bivaque') ?? tipos[0];
+  if (a?.fora_da_sede) return porNome('atividade externa') ?? tipos[0];
+  return porNome('reunião') ?? tipos[0];
+}
+
+function parametrosDoCiclo(ctx: ContextoCiclo, tipos: TipoAtividade[], velhosLobos: string[]): ParametrosPlano {
+  const tipo = tipoParaCiclo(tipos, ctx);
+  const base = parametrosIniciais(tipo, velhosLobos);
+  const a = ctx.atividade;
+  const fim = somarDias(ctx.data, tipo.modo === 'periodos' ? tipo.dias - 1 : 0);
+  const faixa = (ctx.turno === 'manha' ? ctx.horarios.manha : ctx.horarios.tarde).split('-');
+  const usarFaixa = tipo.modo === 'bloco' && ctx.turno !== 'dia' && faixa.length === 2 && !a?.fora_da_sede;
+  return {
+    ...base,
+    titulo: a?.titulo ?? '',
+    dataInicio: ctx.data,
+    dataFim: fim,
+    horaInicio: usarFaixa ? faixa[0] : base.horaInicio,
+    horaFim: usarFaixa ? faixa[1] : base.horaFim,
+    periodosPorDia: tipo.modo === 'periodos' ? Array.from({ length: diasEntre(ctx.data, fim) }, (_, i) => periodosDoDia(i, diasEntre(ctx.data, fim))) : [],
+    ciclo: ctx.ciclo
+      ? {
+          atividadeId: a?.id ?? null,
+          data: ctx.data,
+          turno: ctx.turno,
+          cicloNome: ctx.ciclo.nome,
+          objetivosCiclo: ctx.objetivosCiclo,
+          objetivosAtividade: a?.objetivos ?? [],
+          origem: a?.origem ?? null,
+          tipo: a?.tipo ?? null,
+          categoria: a?.categoria ?? null,
+          foraDaSede: Boolean(a?.fora_da_sede),
+          pernoite: Boolean(a?.pernoite),
+          reuniaoGrupo: ctx.reuniaoGrupo?.titulo ?? null,
+          alcateiaResponsavel: Boolean(ctx.reuniaoGrupo?.alcateiaResponsavel),
+        }
+      : null,
+  };
+}
+
+function PainelCiclo({ ctx, p, aoDesligar }: { ctx: ContextoCiclo; p: ParametrosPlano; aoDesligar: () => void }) {
+  const { sessao } = useSessao();
+  const turno = ctx.turno === 'manha' ? 'manhã' : ctx.turno === 'dia' ? 'dia inteiro' : 'tarde';
+  return (
+    <section aria-labelledby="t-ciclo" className="mb-5 rounded-2xl border-2 border-ouro bg-amber-50 p-4 text-sm text-slate-800">
+      <h2 id="t-ciclo" className="font-bold text-marca">
+        {p.ciclo ? `Ligado ao ${ctx.ciclo?.nome} · ${formatarData(ctx.data)} · ${turno}` : 'Plano sem ligação com o Ciclo de Programa'}
+      </h2>
+      {!ctx.ciclo && <p className="mt-1">Não há ciclo cadastrado para esta data. O plano será salvo só no Planejador.</p>}
+      {ctx.semReuniao && (
+        <p className="mt-1 flex gap-1 font-semibold text-red-700">
+          <AlertTriangle className="size-4 shrink-0" /> Esta data está marcada como sem reunião no ciclo: {ctx.semReuniao}
+        </p>
+      )}
+      {ctx.atividade?.plano_id && (
+        <p className="mt-1">
+          Esta atividade já tem um plano detalhado.{' '}
+          <a className="font-semibold text-marca underline" href={`/planos/${ctx.atividade.plano_id}`}>
+            Ver o plano atual
+          </a>
+          . Gerar outro troca a ligação para o novo plano.
+        </p>
+      )}
+      {p.ciclo && (
+        <ul className="mt-2 list-disc space-y-1 pl-5">
+          {ctx.atividade?.origem === 'criancas' && <li>Escolhida pelas crianças na Roca de Conselho.</li>}
+          {ctx.atividade?.objetivos.length ? <li>Objetivos desta atividade: {ctx.atividade.objetivos.join(' ')}</li> : ctx.objetivosCiclo.length ? <li>Objetivos do ciclo: {ctx.objetivosCiclo.join(' ')}</li> : null}
+          {ctx.reuniaoGrupo && <li>Programação do grupo no dia: {ctx.reuniaoGrupo.titulo}{ctx.reuniaoGrupo.alcateiaResponsavel ? ' (a Alcateia é a responsável)' : ''}</li>}
+          <li>{p.ciclo.atividadeId ? 'A data e o horário vêm do Ciclo; para mudar, edite a atividade lá.' : 'Ao gerar, a atividade é criada no calendário do Ciclo com este nome.'}</li>
+        </ul>
+      )}
+      <div className="mt-3 flex flex-wrap gap-2">
+        {sessao.cicloUrl && (
+          <a className="btn-secundario" href={`${sessao.cicloUrl}/#/${ctx.atividade ? `reuniao/${ctx.atividade.id}` : 'calendario'}`}>
+            Voltar ao Ciclo
+          </a>
+        )}
+        {p.ciclo && (
+          <button type="button" className="btn-fantasma" onClick={aoDesligar}>
+            Planejar sem ligar ao Ciclo
+          </button>
+        )}
+      </div>
+    </section>
+  );
 }
 
 export function Planejar() {
@@ -56,9 +148,13 @@ export function Planejar() {
   const { busca } = useCaminho();
   const tipos = sessao.tipos;
   const baseId = busca.get('base');
+  const atividadeQ = busca.get('atividade');
+  const dataQ = busca.get('data');
+  const vemDoCiclo = Boolean(atividadeQ || dataQ);
+  const [ctxCiclo, setCtxCiclo] = useState<ContextoCiclo | null>(null);
 
   const [p, setP] = useState<ParametrosPlano>(() => {
-    const r = baseId ? null : lerRascunho();
+    const r = baseId || vemDoCiclo ? null : lerRascunho();
     if (r && tipos.some((t) => t.id === r.tipoId)) return { ...parametrosIniciais(tipos[0], sessao.config.velhosLobos), ...r };
     return parametrosIniciais(tipos[0], sessao.config.velhosLobos);
   });
@@ -72,7 +168,7 @@ export function Planejar() {
 
   // "Usar como base": carrega os parâmetros de um plano existente
   useEffect(() => {
-    if (!baseId) return;
+    if (!baseId || vemDoCiclo) return; // vindo do Ciclo, a base é combinada no efeito abaixo
     api.get<Plano>(`/planos/${baseId}`).then(
       (plano) => {
         const dias = plano.parametros.periodosPorDia.length;
@@ -82,7 +178,25 @@ export function Planejar() {
       },
       (e) => avisar(e.message, 'erro'),
     );
-  }, [baseId, avisar]);
+  }, [baseId, vemDoCiclo, avisar]);
+
+  // Vindo do Ciclo de Programa: preenche data, horário, nome e o contexto pedagógico.
+  useEffect(() => {
+    if (!vemDoCiclo) return;
+    const q = atividadeQ ? `atividade=${encodeURIComponent(atividadeQ)}` : `data=${encodeURIComponent(dataQ!)}`;
+    Promise.all([api.get<ContextoCiclo>(`/ciclo/contexto?${q}`), baseId ? api.get<Plano>(`/planos/${baseId}`) : Promise.resolve(null)]).then(
+      ([ctx, base]) => {
+        setCtxCiclo(ctx);
+        const doCiclo = parametrosDoCiclo(ctx, tipos, ctx.equipe.length ? ctx.equipe : sessao.config.velhosLobos);
+        if (!base) return setP(doCiclo);
+        // "Gerar de novo": mantém a ideia e as escolhas do plano anterior, com a data e o horário atuais do Ciclo.
+        const b = base.parametros;
+        setP({ ...doCiclo, tema: b.tema, caminho: b.caminho, eixo: b.eixo, bloco: b.bloco, velhoLoboPrincipal: b.velhoLoboPrincipal, equipe: b.equipe, bibliotecaIds: b.bibliotecaIds, atividadeEspecial: b.atividadeEspecial, observacoes: b.observacoes, documento: b.documento });
+        avisar('Formulário preenchido com o plano anterior e o horário atual do Ciclo.');
+      },
+      (e) => avisar(e.message, 'erro'),
+    );
+  }, [vemDoCiclo, atividadeQ, dataQ, baseId, tipos, sessao.config.velhosLobos, avisar]);
 
   useEffect(() => {
     api.get<{ itens: ItemBiblioteca[] }>('/biblioteca').then((b) => setBiblioteca(b.itens.filter((i) => i.disponivel)), () => {});
@@ -90,7 +204,7 @@ export function Planejar() {
 
   // Rascunho automático (só neste navegador)
   useEffect(() => {
-    if (baseId) return;
+    if (baseId || p.ciclo || vemDoCiclo) return; // planos ligados ao Ciclo não viram rascunho
     const t = setTimeout(() => {
       try {
         localStorage.setItem(RASCUNHO, JSON.stringify(p));
@@ -99,7 +213,7 @@ export function Planejar() {
       }
     }, 400);
     return () => clearTimeout(t);
-  }, [p, baseId]);
+  }, [p, baseId, vemDoCiclo]);
 
   function escolherTipo(t: TipoAtividade) {
     setP((a) => {
@@ -207,6 +321,8 @@ export function Planejar() {
           </button>
         }
       />
+
+      {ctxCiclo && <PainelCiclo ctx={ctxCiclo} p={p} aoDesligar={() => set('ciclo', null)} />}
 
       <div className="space-y-5">
         <Secao numero={1} titulo="Que atividade é?">
@@ -417,7 +533,7 @@ function HorarioBloco({ p, set }: { p: ParametrosPlano; set: <K extends keyof Pa
           <label className="rotulo" htmlFor="data">
             Data
           </label>
-          <input id="data" type="date" className="campo" value={p.dataInicio} onChange={(e) => (set('dataInicio', e.target.value), set('dataFim', e.target.value))} required />
+          <input id="data" type="date" className="campo" value={p.dataInicio} disabled={Boolean(p.ciclo?.atividadeId)} onChange={(e) => (set('dataInicio', e.target.value), set('dataFim', e.target.value))} required />
         </div>
         <div>
           <label className="rotulo" htmlFor="hi">
@@ -461,7 +577,7 @@ function HorarioPeriodos({ p, mudarDatas, setPeriodos }: { p: ParametrosPlano; m
           <label className="rotulo" htmlFor="di">
             Início
           </label>
-          <input id="di" type="date" className="campo" value={p.dataInicio} onChange={(e) => mudarDatas(e.target.value, somarDias(e.target.value, p.periodosPorDia.length - 1))} required />
+          <input id="di" type="date" className="campo" value={p.dataInicio} disabled={Boolean(p.ciclo?.atividadeId)} onChange={(e) => mudarDatas(e.target.value, somarDias(e.target.value, p.periodosPorDia.length - 1))} required />
         </div>
         <div>
           <label className="rotulo" htmlFor="df">

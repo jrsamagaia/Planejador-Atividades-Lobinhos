@@ -1,3 +1,4 @@
+import { api } from '../api';
 import { ClipboardList, Library, LogOut, Plus, Settings } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { navegar, useCaminho, useSessao } from '../lib/contexto';
@@ -22,6 +23,15 @@ export function Link({ para, className, children, ...resto }: { para: string; cl
 }
 
 export function Layout({ children }: { children: ReactNode }) {
+  // Sai só do Planejador e volta ao Ciclo de Programa (o login é o mesmo nos dois).
+  async function sair() {
+    try {
+      await api.post('/sso/sair');
+    } catch {
+      /* segue mesmo assim */
+    }
+    location.href = sessao.cicloUrl || '/';
+  }
   const { sessao } = useSessao();
   const { caminho } = useCaminho();
   const admin = sessao.usuario.papel === 'admin';
@@ -66,12 +76,23 @@ export function Layout({ children }: { children: ReactNode }) {
           <div className="ml-auto flex items-center gap-2 md:ml-2">
             <div className="hidden text-right text-xs leading-tight lg:block">
               <div className="font-semibold">{sessao.usuario.nome || sessao.usuario.email}</div>
-              <div className="text-white/70">{PAPEL[sessao.usuario.papel]}</div>
+              <div className="text-white/70">{sessao.usuario.somente_leitura ? 'Diretoria (leitura)' : PAPEL[sessao.usuario.papel]}</div>
             </div>
-            {sessao.logoutUrl && (
-              <a href={sessao.logoutUrl} className="rounded-xl p-2 text-white/80 hover:bg-white/10 hover:text-white" title="Sair" aria-label="Sair">
-                <LogOut className="size-5" />
+            {sessao.cicloUrl && (
+              <a href={sessao.cicloUrl} className="hidden rounded-xl px-3 py-2 text-sm font-semibold text-white/90 hover:bg-white/10 hover:text-white sm:inline-flex" title="Abrir o Ciclo de Programa">
+                Ciclo de Programa
               </a>
+            )}
+            {sessao.cicloUrl ? (
+              <button type="button" onClick={sair} className="rounded-xl p-2 text-white/80 hover:bg-white/10 hover:text-white" title="Sair" aria-label="Sair">
+                <LogOut className="size-5" />
+              </button>
+            ) : (
+              sessao.logoutUrl && (
+                <a href={sessao.logoutUrl} className="rounded-xl p-2 text-white/80 hover:bg-white/10 hover:text-white" title="Sair" aria-label="Sair">
+                  <LogOut className="size-5" />
+                </a>
+              )
             )}
           </div>
         </div>

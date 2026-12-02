@@ -109,6 +109,7 @@ function Lista({ titulo, planos, destaque }: { titulo: string; planos: PlanoResu
                 <div className="flex items-center gap-2">
                   <h3 className="truncate font-semibold text-slate-900">{p.titulo}</h3>
                   {destaque && i === 0 && <Selo cor="ouro">Próximo</Selo>}
+                  {p.ciclo_atividade_id && <Selo cor="verde">Ciclo</Selo>}
                 </div>
                 <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500">
                   {p.tipo_nome && (

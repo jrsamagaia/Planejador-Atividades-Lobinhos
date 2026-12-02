@@ -104,6 +104,24 @@ export function montarPrompt(p: ParametrosPlano, tipo: TipoAtividade, documentos
     });
   }
 
+  if (p.ciclo) {
+    const v = p.ciclo;
+    const categorias: Record<string, string> = { cacada: 'Caçada', acampamento: 'Acampamento ou acantonamento', comunitaria: 'Ação comunitária', especial: 'Reunião especial', regional: 'Atividade distrital/regional/nacional', flor: 'Flor Vermelha' };
+    linhas.push('');
+    linhas.push(`CICLO DE PROGRAMA (${v.cicloNome || 'ciclo atual'}) — esta atividade faz parte do planejamento do semestre da Alcateia:`);
+    if (v.objetivosCiclo.length) linhas.push(`- Objetivos do ciclo: ${v.objetivosCiclo.map((o, i) => `(${i + 1}) ${o}`).join(' ')}`);
+    if (v.objetivosAtividade.length) linhas.push(`- Esta atividade deve contribuir principalmente para: ${v.objetivosAtividade.join('; ')}. Mostre no "fundoDeCena" como cada parte ajuda nesses objetivos.`);
+    if (v.origem === 'criancas') linhas.push('- Foi ESCOLHIDA PELAS CRIANÇAS na Roca de Conselho: respeite a proposta delas e deixe claro, na abertura, que a atividade é a que elas escolheram.');
+    if (v.tipo === 'fixa') linhas.push('- É uma atividade fixa (rotina da Alcateia: cerimônias, caçadas, acampamentos).');
+    if (v.tipo === 'variavel') linhas.push('- É uma atividade variável (nasce dos interesses das crianças; deve trazer novidade e desafio).');
+    if (v.categoria && categorias[v.categoria]) linhas.push(`- Categoria no ciclo: ${categorias[v.categoria]}.`);
+    if (v.foraDaSede) linhas.push('- Acontece FORA DA SEDE: inclua deslocamento, pontos de encontro, contagem das crianças e cuidados de segurança (1 adulto para cada 5 lobinhos).');
+    if (v.pernoite) linhas.push('- Tem PERNOITE: inclua rotina de dormir, higiene e acordar, com adultos do mesmo gênero das crianças.');
+    if (v.reuniaoGrupo) linhas.push(`- Programação do grupo neste dia: "${v.reuniaoGrupo}". Reserve o momento das atividades gerais do grupo (ex.: hasteamento ou arriamento geral) no horário combinado.`);
+    if (v.alcateiaResponsavel) linhas.push('- A Alcateia é a RESPONSÁVEL pela atividade geral do grupo neste dia: inclua a preparação e a condução dessa parte.');
+    linhas.push('- No campo "cicloPrograma", explique como esta atividade se liga a esses objetivos e à Roca de Conselho.');
+  }
+
   if (p.atividadeEspecial?.descricao) {
     const a = p.atividadeEspecial;
     linhas.push('');

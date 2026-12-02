@@ -13,6 +13,7 @@ export function usuarioDe(l: Linha): Usuario {
     papel: l.papel as Usuario['papel'],
     secao_id: l.secao_id as number,
     ativo: Boolean(l.ativo),
+    somente_leitura: Boolean(l.somente_leitura),
     ultimo_acesso: (l.ultimo_acesso as string) ?? null,
   };
 }
@@ -102,6 +103,7 @@ function resumoDe(l: Linha): PlanoResumo {
     autor_id: l.autor_id as number,
     autor_nome: ((l.autor_nome as string) || (l.autor_email as string)) ?? '',
     atualizado_em: l.atualizado_em as string,
+    ciclo_atividade_id: (l.ciclo_atividade_id as number) ?? null,
   };
 }
 

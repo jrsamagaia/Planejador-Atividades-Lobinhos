@@ -7,12 +7,21 @@ import { buscarUsuarioPorEmail, carregarConfig, carregarGrupoESecao, carregarTip
 import type { AppEnv } from './env';
 import { rotasAdmin } from './rotas/admin';
 import { rotasBiblioteca } from './rotas/biblioteca';
-import { rotasPlanos } from './rotas/planos';
+import { rotasCiclo, rotasPlanos } from './rotas/planos';
+import { rotasSso } from './rotas/sso';
 import { garantirEsquema } from './schema';
+import { loginPeloCiclo, usuarioDaSessao } from './sessao';
 
 const app = new Hono<AppEnv>().basePath('/api');
 
 app.get('/saude', (c) => c.json({ ok: true }));
+
+// Entrada única pelo Ciclo de Programa (antes da checagem de login).
+app.use('/sso/*', async (c, next) => {
+  await garantirEsquema(c.env);
+  await next();
+});
+app.route('/sso', rotasSso);
 
 app.use('*', async (c, next) => {
   await garantirEsquema(c.env);
@@ -23,12 +32,23 @@ app.use('*', async (c, next) => {
     throw new HTTPException(403, { message: 'Requisição recusada.' });
   }
 
-  const email = await emailAutenticado(c);
-  if (!email) return c.json({ erro: 'Faça login para continuar.', codigo: 'sem_login' }, 401);
-
-  const usuario = (await buscarUsuarioPorEmail(c.env, email)) ?? (await criarAdminInicial(c.env, email));
-  if (!usuario || !usuario.ativo) {
-    return c.json({ erro: 'Seu e-mail ainda não tem acesso. Peça ao administrador da Alcateia para liberar.', codigo: 'sem_acesso', email }, 403);
+  let usuario;
+  if (loginPeloCiclo(c.env)) {
+    // Login único: a sessão nasce no Ciclo de Programa (ver rotas/sso.ts e sessao.ts).
+    usuario = await usuarioDaSessao(c);
+    if (!usuario) return c.json({ erro: 'Faça login para continuar.', codigo: 'sem_login', entrar: '/api/sso/entrar' }, 401);
+  } else {
+    // Modo antigo (sem Ciclo configurado): Cloudflare Access.
+    const email = await emailAutenticado(c);
+    if (!email) return c.json({ erro: 'Faça login para continuar.', codigo: 'sem_login' }, 401);
+    usuario = (await buscarUsuarioPorEmail(c.env, email)) ?? (await criarAdminInicial(c.env, email));
+    if (!usuario) return c.json({ erro: 'Seu e-mail ainda não tem acesso. Peça ao administrador da Alcateia para liberar.', codigo: 'sem_acesso', email }, 403);
+  }
+  if (!usuario.ativo) {
+    return c.json({ erro: 'Seu acesso está desativado. Fale com o administrador da Alcateia.', codigo: 'sem_acesso', email: usuario.email }, 403);
+  }
+  if (usuario.somente_leitura && c.req.method !== 'GET' && c.req.method !== 'HEAD') {
+    throw new HTTPException(403, { message: 'Seu perfil (Diretoria) tem acesso só de leitura.' });
   }
   c.set('usuario', usuario);
   await next();
@@ -42,11 +62,25 @@ app.get('/sessao', async (c) => {
     carregarConfig(c.env, u.secao_id),
     carregarTipos(c.env, u.secao_id),
   ]);
-  const sessao: Sessao = { usuario: u, grupo, secao, config, tipos, geminiConfigurado: Boolean(c.env.GEMINI_API_KEY), logoutUrl: urlLogout(c.env) };
+  // Com o login único, a equipe de Velhos Lobos é a equipe cadastrada no Ciclo de Programa.
+  if (loginPeloCiclo(c.env)) {
+    try {
+      const pessoa = await c.env.CICLO!.pessoa(u.email);
+      if (pessoa?.equipe?.length) config.velhosLobos = pessoa.equipe;
+    } catch (e) {
+      console.error('Falha ao buscar a equipe no Ciclo de Programa', e);
+    }
+  }
+  const sessao: Sessao = {
+    usuario: u, grupo, secao, config, tipos, geminiConfigurado: Boolean(c.env.GEMINI_API_KEY),
+    logoutUrl: loginPeloCiclo(c.env) ? null : urlLogout(c.env),
+    cicloUrl: loginPeloCiclo(c.env) ? c.env.CICLO_URL!.replace(/\/+$/, '') : null,
+  };
   return c.json(sessao);
 });
 
 app.route('/planos', rotasPlanos);
+app.route('/ciclo', rotasCiclo);
 app.route('/biblioteca', rotasBiblioteca);
 app.route('/admin', rotasAdmin);
 

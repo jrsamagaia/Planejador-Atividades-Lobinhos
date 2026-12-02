@@ -29,9 +29,18 @@ ADMIN_EMAIL = "alcateia03gelb@gmail.com"
 # Cloudflare Access (Zero Trust): domínio da equipe e "Application Audience (AUD) Tag"
 ACCESS_TEAM_DOMAIN = ""   # ex.: "geleoes.cloudflareaccess.com"
 ACCESS_AUD = ""
+# Login único: o Ciclo de Programa confirma quem é a pessoa (ver src/worker/sessao.ts).
+# Com CICLO_URL e a service binding CICLO configurados, o Cloudflare Access deixa de ser usado.
+CICLO_URL = "https://ciclo-de-programa.geleoesdeblumenau.com.br"
 # Modelos do Gemini, em ordem de preferência (o próximo é usado se o anterior estiver indisponível)
 GEMINI_MODELS = "gemini-flash-latest,gemini-flash-lite-latest"
 # Segredo (NÃO coloque aqui): npx wrangler secret put GEMINI_API_KEY
+
+# Ciclo de Programa (mesma conta Cloudflare): interface interna, não exposta na internet.
+[[services]]
+binding = "CICLO"
+service = "ciclo-de-programa-lobinhos"
+entrypoint = "CicloInterno"
 
 [observability]
 enabled = true
